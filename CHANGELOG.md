@@ -5,6 +5,19 @@ All notable changes to `speedtest-ng` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.1] - 2026-12-19
+
+### Fixed
+
+- Immediate SSL transport abort via `_FastTCPConnector` and an event-loop yield in `AsyncSpeedtest.aclose()`, fixing `ResourceWarning: unclosed <socket.socket>` / `unclosed transport <_SelectorSocketTransport>` when mid-stream HTTPS transfers end at deadline or cancellation in the synchronous `Speedtest` facade, and cancelling pending `_drain_waiter` futures on `aiohttp` backpressure teardown.
+- `OoklaTCPConnection.close()` now aborts the underlying transport if `writer.wait_closed()` times out or is cancelled.
+- Bounded `measure_http_latency()` response reads to `64 KiB` (`_read_limited`) to guard against oversized latency payloads.
+
+### Changed
+
+- Scoped opt-in live tests (`tests/test_real_api_calls.py`) to single-stream, sub-second transfers (`threads=1`, `0.4s`) covering both download and upload over TCP and HTTPS.
+- Upgraded locked development and transitive dependencies (`mypy`, `ruff`, `coverage`, `multidict`, `idna`, etc.) in `uv.lock`.
+
 ## [3.1.0] - 2026-11-29
 
 ### Added
