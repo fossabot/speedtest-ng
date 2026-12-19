@@ -41,6 +41,9 @@ from ..models import build_user_agent, distance
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 
+    from aiohttp.client_proto import ResponseHandler
+    from aiohttp.client_reqrep import ConnectionKey
+
     from ..models import SpeedtestResults
 
 _LOGGER = logging.getLogger("speedtest.transport.http")
@@ -66,6 +69,34 @@ async def _read_limited(resp: aiohttp.ClientResponse, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
+class _FastTCPConnector(aiohttp.TCPConnector):
+    """TCPConnector that aborts discarded SSL transports immediately.
+
+    Breaking out of streaming HTTPS downloads/uploads releases connections
+    with ``should_close=True``. Standard ``TCPConnector._release()`` relies
+    on asynchronous TLS shutdown, which leaves ``_SelectorSocketTransport``
+    open when ``asyncio.run()`` exits in the synchronous ``Speedtest``
+    facade (emitting ``ResourceWarning`` / leaking sockets).
+    """
+
+    def _release(
+        self,
+        key: ConnectionKey,
+        protocol: ResponseHandler,
+        *,
+        should_close: bool = False,
+    ) -> None:
+        if not self._closed and (
+            self._force_close or should_close or protocol.should_close
+        ):
+            drain_waiter = getattr(protocol, "_drain_waiter", None)
+            if isinstance(drain_waiter, asyncio.Future) and not drain_waiter.done():
+                drain_waiter.cancel()
+            if key.is_ssl and protocol.transport is not None:
+                protocol.transport.abort()
+        super()._release(key, protocol, should_close=should_close)
+
+
 def create_session(
     *,
     timeout: float = 10.0,
@@ -74,7 +105,7 @@ def create_session(
 ) -> aiohttp.ClientSession:
     """Create an ``aiohttp.ClientSession`` with pooling and optional source IP."""
     local_addr = (source_address, 0) if source_address else None
-    connector = aiohttp.TCPConnector(
+    connector = _FastTCPConnector(
         limit=32,
         limit_per_host=16,
         local_addr=local_addr,
@@ -491,8 +522,8 @@ async def measure_http_latency(
                 asyncio.timeout(request_timeout),
                 session.get(latency_url, headers={"Cache-Control": "no-cache"}) as resp,
             ):
-                body = await resp.read()
-        except (aiohttp.ClientError, TimeoutError, OSError):
+                body = await _read_limited(resp, 65_536)
+        except (aiohttp.ClientError, TimeoutError, OSError, ValueError):
             failed += 1
             continue
 

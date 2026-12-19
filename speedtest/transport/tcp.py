@@ -258,9 +258,19 @@ class OoklaTCPConnection:
             if not writer.is_closing():
                 writer.write(b"QUIT\n")
                 writer.close()
-        with contextlib.suppress(TimeoutError, OSError, RuntimeError):
+        try:
             async with asyncio.timeout(min(self.timeout, 1.0)):
                 await writer.wait_closed()
+        except TimeoutError:
+            with contextlib.suppress(OSError, RuntimeError):
+                writer.transport.abort()
+            await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            with contextlib.suppress(OSError, RuntimeError):
+                writer.transport.abort()
+            raise
+        except (OSError, RuntimeError):
+            pass
 
 
 async def measure_tcp_latency(

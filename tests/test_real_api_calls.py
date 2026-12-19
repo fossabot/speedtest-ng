@@ -11,7 +11,7 @@ from speedtest import AsyncSpeedtest, Speedtest
 async def test_live_async_speedtest_tcp() -> None:
     """Verify live config, JSON discovery, and short TCP transfer."""
     async with AsyncSpeedtest(
-        config={"length": {"download": 2.0, "upload": 2.0}},
+        config={"length": {"download": 0.4, "upload": 0.4}},
         secure=True,
         protocol="auto",
     ) as client:
@@ -24,8 +24,8 @@ async def test_live_async_speedtest_tcp() -> None:
         best = await client.get_best_server()
         assert best["latency"] > 0.0
 
-        dl_bps = await client.download()
-        ul_bps = await client.upload()
+        dl_bps = await client.download(threads=1)
+        ul_bps = await client.upload(threads=1)
         assert dl_bps > 0.0
         assert ul_bps > 0.0
         assert client.results.protocol in ("tcp", "http")
@@ -35,14 +35,16 @@ async def test_live_async_speedtest_tcp() -> None:
 def test_live_sync_speedtest_http_latency_and_short_download() -> None:
     """Verify drop-in sync facade works cleanly against live HTTPS endpoints."""
     with Speedtest(
-        config={"length": {"download": 1.5, "upload": 1.5}},
+        config={"length": {"download": 0.4, "upload": 0.4}},
         secure=True,
         protocol="http",
     ) as client:
         client.get_servers()
         best = client.get_best_server()
         assert best["latency"] > 0.0
-        assert client.download() > 0.0
+        assert client.download(threads=1) > 0.0
+        assert client.upload(threads=1) > 0.0
         data = client.results.dict()
         assert data["protocol"] == "http"
         assert data["bytes_received"] > 0
+        assert data["bytes_sent"] > 0

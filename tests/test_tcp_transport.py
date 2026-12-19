@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -268,3 +269,27 @@ async def test_tcp_transfer_total_failure_premature_eof_and_cancellation(
 
     # Ensure no lingering coroutine warnings on server cleanup
     await asyncio.sleep(0)
+
+
+async def test_tcp_connection_close_aborts_on_timeout_and_cancel() -> None:
+    """Abort writer transport when wait_closed() times out or is cancelled."""
+    # TimeoutError path
+    timeout_writer = Mock()
+    timeout_writer.is_closing.return_value = False
+    timeout_writer.wait_closed = AsyncMock(side_effect=TimeoutError)
+    timeout_writer.transport = Mock()
+    conn_timeout = OoklaTCPConnection("127.0.0.1", 8080, timeout=0.1)
+    conn_timeout._writer = timeout_writer
+    await conn_timeout.close()
+    timeout_writer.transport.abort.assert_called_once()
+
+    # CancelledError path (abort and re-raise)
+    cancel_writer = Mock()
+    cancel_writer.is_closing.return_value = True
+    cancel_writer.wait_closed = AsyncMock(side_effect=asyncio.CancelledError)
+    cancel_writer.transport = Mock()
+    conn_cancel = OoklaTCPConnection("127.0.0.1", 8080, timeout=0.1)
+    conn_cancel._writer = cancel_writer
+    with pytest.raises(asyncio.CancelledError):
+        await conn_cancel.close()
+    cancel_writer.transport.abort.assert_called_once()

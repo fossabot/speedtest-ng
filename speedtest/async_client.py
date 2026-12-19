@@ -100,6 +100,7 @@ class AsyncSpeedtest:
         if not self._external_session and self._session is not None:
             if not self._session.closed:
                 await self._session.close()
+                await asyncio.sleep(0)
             self._session = None
 
     @property

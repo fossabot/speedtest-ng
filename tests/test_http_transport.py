@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import re
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import Mock, patch
 
+import aiohttp
 import pytest
 from aiohttp import web
 
@@ -25,6 +29,7 @@ from speedtest.exceptions import (
 from speedtest.models import SpeedtestResults
 from speedtest.transport import http as http_mod
 from speedtest.transport.http import (
+    _FastTCPConnector,
     _normalize_server,
     _upload_body_generator,
     create_session,
@@ -293,6 +298,19 @@ async def test_measure_http_latency_cache_buster_and_dead_server(
 
         dead = await measure_http_latency(session, server, secure=True, ping_count=3)
         assert dead is None
+
+        # Oversized latency.txt (> 64 KiB) counts as failed probe, not ValueError
+        mock_http_server.clear()
+        mock_http_server.add(
+            "GET",
+            "/speedtest/latency.txt",
+            body=b"X" * 70_000,
+            repeat=True,
+        )
+        oversized = await measure_http_latency(
+            session, server, secure=True, ping_count=2
+        )
+        assert oversized is None
 
 
 async def test_run_http_transfer_download_upload_loaded_ping_and_failures(
@@ -585,3 +603,53 @@ async def test_http_transport_edge_branches(
 
         s2 = await fetch_servers(session, config=cfg, lat_lon=(0.0, 0.0))
         assert len(s2) == 1
+
+
+async def test_fast_tcp_connector_release_aborts_ssl_and_cancels_drain_waiter() -> None:
+    """Abort discarded SSL transports and cancel pending _drain_waiter futures."""
+    connector = _FastTCPConnector()
+    loop = asyncio.get_running_loop()
+    try:
+        with patch.object(aiohttp.TCPConnector, "_release") as super_release:
+            # 1. should_close=True, is_ssl=True -> cancel waiter & abort transport
+            ssl_waiter: asyncio.Future[None] = loop.create_future()
+            ssl_transport = Mock()
+            ssl_key = SimpleNamespace(is_ssl=True)
+            ssl_proto = SimpleNamespace(
+                should_close=False,
+                _drain_waiter=ssl_waiter,
+                transport=ssl_transport,
+            )
+            connector._release(ssl_key, ssl_proto, should_close=True)  # type: ignore[arg-type]
+            assert ssl_waiter.cancelled()
+            ssl_transport.abort.assert_called_once()
+            super_release.assert_called_with(ssl_key, ssl_proto, should_close=True)
+
+            # 2. should_close=False, protocol.should_close=False -> untouched
+            keep_waiter: asyncio.Future[None] = loop.create_future()
+            keep_transport = Mock()
+            keep_key = SimpleNamespace(is_ssl=True)
+            keep_proto = SimpleNamespace(
+                should_close=False,
+                _drain_waiter=keep_waiter,
+                transport=keep_transport,
+            )
+            connector._release(keep_key, keep_proto, should_close=False)  # type: ignore[arg-type]
+            assert not keep_waiter.cancelled()
+            keep_transport.abort.assert_not_called()
+            keep_waiter.cancel()
+
+            # 3. is_ssl=False, should_close=True -> cancel waiter, do NOT abort
+            plain_waiter: asyncio.Future[None] = loop.create_future()
+            plain_transport = Mock()
+            plain_key = SimpleNamespace(is_ssl=False)
+            plain_proto = SimpleNamespace(
+                should_close=False,
+                _drain_waiter=plain_waiter,
+                transport=plain_transport,
+            )
+            connector._release(plain_key, plain_proto, should_close=True)  # type: ignore[arg-type]
+            assert plain_waiter.cancelled()
+            plain_transport.abort.assert_not_called()
+    finally:
+        await connector.close()
